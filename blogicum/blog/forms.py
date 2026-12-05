@@ -5,10 +5,10 @@ from .models import Post, Comment
 class PostForm(forms.ModelForm):
     class Meta:
         model = Post
-        # Указываем поля, которые пользователь будет заполнять сам
-        fields = ['title', 'text', 'pub_date', 'category', 'location', 'image']
+        exclude = ['author']
         widgets = {
             'pub_date': forms.DateTimeInput(attrs={'type': 'datetime-local'}),
+            'is_published': forms.CheckboxInput(),
         }
 
 

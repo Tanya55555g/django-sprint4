@@ -90,6 +90,7 @@ class Post(models.Model):
         on_delete=models.SET_NULL,
         null=True,
         verbose_name="Категория",
+        related_name='posts',
     )
     is_published = models.BooleanField(
         "Опубликовано",
@@ -107,6 +108,7 @@ class Post(models.Model):
     class Meta:
         verbose_name = "публикация"
         verbose_name_plural = "Публикации"
+        ordering = ('-pub_date',)
 
     def __str__(self):
         return self.title

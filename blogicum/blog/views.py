@@ -1,49 +1,65 @@
 from django.shortcuts import get_object_or_404, render, redirect
 from django.utils import timezone
-from django.views.generic import CreateView
-from django.urls import reverse_lazy
-from django.contrib.auth.forms import UserCreationForm
-from django.shortcuts import get_object_or_404
+from django.views.generic import CreateView, UpdateView, DeleteView
+from django.urls import reverse_lazy, reverse
+from django.contrib.auth.forms import UserCreationForm, UserChangeForm
 from django.contrib.auth import get_user_model
 from django.core.paginator import Paginator
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.contrib.auth.decorators import login_required
+from django.db.models import Count
+
 from .forms import PostForm, CommentForm
 from .models import Category, Post, Comment
-from django.views.generic import UpdateView
-from django.urls import reverse
-from django.shortcuts import redirect
-from django.contrib.auth.decorators import login_required
-from django.http import Http404
-from django.views.generic import DeleteView
-from django.contrib.auth.forms import UserChangeForm
-from django.db.models import Count
+
+User = get_user_model()
+
+
+def post_queryset(queryset=None, published_only=True):
+
+    if queryset is None:
+        queryset = Post.objects.all()
+
+    queryset = queryset.annotate(comment_count=Count('comments'))
+
+    if published_only:
+        queryset = queryset.filter(
+            is_published=True,
+            pub_date__lte=timezone.now(),
+            category__is_published=True,
+        )
+
+    return queryset.order_by(*Post._meta.ordering)
+
+
+def paginate(request, queryset):
+    paginator = Paginator(queryset, 10)
+    page_number = request.GET.get('page')
+    return paginator.get_page(page_number)
 
 
 def index(request):
-    post_list = Post.objects.filter(
-        is_published=True,
-        pub_date__lte=timezone.now(),
-        category__is_published=True,
-    ).annotate(
-        comment_count=Count('comments')
-    ).order_by('-pub_date')
-
-    paginator = Paginator(post_list, 10)
-    page_number = request.GET.get('page')
-    page_obj = paginator.get_page(page_number)
+    # Используем вспомогательные функции
+    post_list = post_queryset(published_only=True)
+    page_obj = paginate(request, post_list)
     return render(request, 'blog/index.html', {'page_obj': page_obj})
 
 
 def post_detail(request, id):
     post = get_object_or_404(Post, id=id)
 
-    # Проверка для отложенных и снятых с публикации
     if not post.is_published or post.pub_date > timezone.now(
     ) or not post.category.is_published:
         if request.user != post.author:
-            raise Http404
+            post = get_object_or_404(
+                Post.objects.filter(
+                    is_published=True,
+                    pub_date__lte=timezone.now(),
+                    category__is_published=True),
+                id=id
+            )
 
-    comments = post.comments.all()  # Сортировка уже задана в Meta модели
+    comments = post.comments.all()
     form = CommentForm()
 
     return render(request, 'blog/detail.html', {
@@ -60,55 +76,29 @@ def category_posts(request, category_slug):
         is_published=True,
     )
 
-    post_list = Post.objects.filter(
-        category=category,
-        is_published=True,
-        pub_date__lte=timezone.now(),
-    ).annotate(
-        comment_count=Count('comments')
-    ).order_by('-pub_date')
-
-    # Добавляем пагинацию
-    paginator = Paginator(post_list, 10)
-    page_number = request.GET.get('page')
-    page_obj = paginator.get_page(page_number)
+    post_list = post_queryset(queryset=category.posts.all(),
+                              published_only=True)
+    page_obj = paginate(request, post_list)
 
     return render(request, 'blog/category.html', {
         'category': category,
-        'page_obj': page_obj,  # Передаем page_obj вместо post_list
+        'page_obj': page_obj,
     })
-
-
-class RegistrationView(CreateView):
-    form_class = UserCreationForm
-    template_name = 'registration/registration_form.html'
-    # После регистрации перекидываем на вход
-    success_url = reverse_lazy('login')
-
-
-User = get_user_model()
 
 
 def profile(request, username):
     user = get_object_or_404(User, username=username)
 
     if request.user == user:
-        # Для автора показываем ВСЕ посты
-        post_list = user.posts.all().order_by('-pub_date')
+        post_list = post_queryset(
+            queryset=user.posts.all(),
+            published_only=False)
     else:
-        # Для остальных — только опубликованные и не в будущем
-        post_list = user.posts.filter(
-            is_published=True,
-            pub_date__lte=timezone.now(),
-            category__is_published=True,
-        ).annotate(
-            comment_count=Count('comments')
-        ).order_by('-pub_date')
+        post_list = post_queryset(
+            queryset=user.posts.all(),
+            published_only=True)
 
-    # Пагинация
-    paginator = Paginator(post_list, 10)
-    page_number = request.GET.get('page')
-    page_obj = paginator.get_page(page_number)
+    page_obj = paginate(request, post_list)
 
     context = {
         'profile': user,
@@ -117,18 +107,22 @@ def profile(request, username):
     return render(request, 'blog/profile.html', context)
 
 
+class RegistrationView(CreateView):
+    form_class = UserCreationForm
+    template_name = 'registration/registration_form.html'
+    success_url = reverse_lazy('login')
+
+
 class PostCreateView(LoginRequiredMixin, CreateView):
     model = Post
     form_class = PostForm
     template_name = 'blog/create.html'
 
     def form_valid(self, form):
-        # Привязываем пост к текущему пользователю перед сохранением
         form.instance.author = self.request.user
         return super().form_valid(form)
 
     def get_success_url(self):
-        # После сохранения перенаправляем на профиль автора
         return reverse_lazy('blog:profile', kwargs={
                             'username': self.request.user.username})
 
@@ -138,19 +132,28 @@ class PostUpdateView(LoginRequiredMixin, UpdateView):
     form_class = PostForm
     template_name = 'blog/create.html'
     pk_url_kwarg = 'post_id'
-    
+
     def dispatch(self, request, *args, **kwargs):
-        # Получаем пост, который хотят отредактировать
         self.object = self.get_object()
-        # Если текущий пользователь не автор поста — перенаправляем на страницу
-        # просмотра
         if self.object.author != request.user:
             return redirect('blog:post_detail', id=self.object.id)
         return super().dispatch(request, *args, **kwargs)
 
     def get_success_url(self):
-        # После редактирования возвращаем на страницу этого поста
         return reverse('blog:post_detail', kwargs={'id': self.object.id})
+
+
+class PostDeleteView(LoginRequiredMixin, DeleteView):
+    model = Post
+    template_name = 'blog/create.html'
+    pk_url_kwarg = 'post_id'
+    success_url = reverse_lazy('blog:index')
+
+    def dispatch(self, request, *args, **kwargs):
+        self.object = self.get_object()
+        if self.object.author != request.user:
+            return redirect('blog:post_detail', id=self.object.id)
+        return super().dispatch(request, *args, **kwargs)
 
 
 @login_required
@@ -162,7 +165,6 @@ def add_comment(request, post_id):
         comment.author = request.user
         comment.post = post
         comment.save()
-        return redirect('blog:post_detail', id=post.id)
     return redirect('blog:post_detail', id=post.id)
 
 
@@ -186,19 +188,6 @@ def edit_comment(request, post_id, comment_id):
     })
 
 
-class PostDeleteView(LoginRequiredMixin, DeleteView):
-    model = Post
-    template_name = 'blog/create.html'
-    pk_url_kwarg = 'post_id'
-    success_url = reverse_lazy('blog:index')
-
-    def dispatch(self, request, *args, **kwargs):
-        self.object = self.get_object()
-        if self.object.author != request.user:
-            return redirect('blog:post_detail', id=self.object.id)
-        return super().dispatch(request, *args, **kwargs)
-
-
 @login_required
 def delete_comment(request, post_id, comment_id):
     post = get_object_or_404(Post, id=post_id)
@@ -217,16 +206,12 @@ def delete_comment(request, post_id, comment_id):
     })
 
 
-User = get_user_model()
-
-
 class ProfileUpdateView(LoginRequiredMixin, UpdateView):
     model = User
     form_class = UserChangeForm
     template_name = 'blog/user.html'
 
     def get_object(self, queryset=None):
-        # Редактируем только текущего пользователя
         return self.request.user
 
     def get_success_url(self):
